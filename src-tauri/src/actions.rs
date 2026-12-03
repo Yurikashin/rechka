@@ -485,7 +485,6 @@ pub(crate) async fn process_transcription_output(
             settings.post_process_selected_prompt_id = Some(id.to_string());
         }
     }
-    let mut post_processed_text: Option<String> = None;
     let mut post_process_prompt: Option<String> = None;
     let mut post_process_failed = false;
 
@@ -500,7 +499,6 @@ pub(crate) async fn process_transcription_output(
             PostProcessOutcome::Skipped => {}
             PostProcessOutcome::Failed => post_process_failed = true,
             PostProcessOutcome::Done(processed_text) => {
-                post_processed_text = Some(processed_text.clone());
                 final_text = processed_text;
 
                 if let Some(prompt_id) = &settings.post_process_selected_prompt_id {
@@ -517,6 +515,10 @@ pub(crate) async fn process_transcription_output(
     }
 
     let final_text = crate::rechka::apply_local_style(&final_text, style);
+    // Keep the recognizer's text for diagnosis and expose the formatted text
+    // in history, including when LLM post-processing was disabled.
+    let post_processed_text =
+        (final_text != transcription && !final_text.trim().is_empty()).then(|| final_text.clone());
 
     ProcessedTranscription {
         final_text,

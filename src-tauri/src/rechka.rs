@@ -73,7 +73,10 @@ const LATIN_TERMS: &[(&str, &str)] = &[
     (r"ворд+", "Word"),
     (r"па(?:уэ|ве)р\s?поинт+", "PowerPoint"),
     (r"(?:чат|chat)[-\s]?(?:гпт|gpt|джи\s?пи\s?ти)", "ChatGPT"),
-    (r"оупен\s?эй\s?ай|опен\s?эй\s?ай|опенаи", "OpenAI"),
+    (
+        r"(?:оу?пен)[ \t]*(?:эй[ \t]*)?ай|опенаи|Open[ \t]+AI",
+        "OpenAI",
+    ),
     (r"(?:клод|claude)\s?опус+", "Claude Opus"),
     (r"(?:клод|claude)\s?сон(?:н)?ет+", "Claude Sonnet"),
     (r"(?:клод|claude)\s?хайку", "Claude Haiku"),
@@ -133,6 +136,25 @@ static LATIN_TERM_PATTERNS: Lazy<Vec<(Regex, &'static str)>> = Lazy::new(|| {
         .collect()
 });
 
+// Model names also occur as everyday Russian words. Limit their conversion to
+// model/product context, recognizable lists of names, and isolated dictation.
+static AI_NAME: &str = r"(?:астр[ауые]|astra|код[еэ]кс(?:а|е|у|ом)?|codex|лун[аыеу]|luna)";
+static AI_NAME_CONTEXT: Lazy<Regex> = Lazy::new(|| {
+    let names = format!(r"{AI_NAME}(?:(?:[ \t]*,[ \t]*|[ \t]+){AI_NAME})*");
+    let context =
+        r"(?:модел(?:ь|и|ей|ью|ям|ями|ях)|model(?:s)?|OpenAI|ChatGPT|GPT(?:[- \t]*\d+(?:\.\d+)*)?)";
+    Regex::new(&format!(
+        r"(?i)(?:\b{context}[ \t]+(?:{names}|astro)\b|\b{names}[ \t]+(?:от[ \t]+|это[ \t]+)?{context}\b|\b(?:астра|astra)[ \t,]+(?:код[еэ]кс|codex)(?:[ \t,]+{AI_NAME})*\b|^\s*{AI_NAME}[.!?]?\s*$)"
+    ))
+    .expect("valid AI name context")
+});
+static AI_NAME_WORD: Lazy<Regex> =
+    Lazy::new(|| Regex::new(&format!(r"(?i)\b(?:{AI_NAME}|astro)\b")).expect("valid AI name"));
+
+static RECHKA_NAME: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(программ[аыеу]|приложени[еяю])[ \t]+речка\b").expect("valid Rechka name")
+});
+
 /// Writes known brand and product names in Latin script: "в Гугле" -> "в Google".
 pub fn apply_latin_terms(text: &str) -> String {
     let mut out = text.to_string();
@@ -141,7 +163,23 @@ pub fn apply_latin_terms(text: &str) -> String {
             out = regex.replace_all(&out, *latin).into_owned();
         }
     }
-    out
+    let names_fixed = AI_NAME_CONTEXT.replace_all(&out, |context: &regex::Captures| {
+        AI_NAME_WORD
+            .replace_all(&context[0], |name: &regex::Captures| {
+                let lower = name[0].to_lowercase();
+                if lower.starts_with("астр") || matches!(lower.as_str(), "astra" | "astro") {
+                    "Astra"
+                } else if lower.starts_with("лун") || lower == "luna" {
+                    "Luna"
+                } else {
+                    "Codex"
+                }
+            })
+            .into_owned()
+    });
+    RECHKA_NAME
+        .replace_all(&names_fixed, "${1} «Речка»")
+        .into_owned()
 }
 
 /// Place names the recognizer writes in lower case or declines where the
@@ -215,65 +253,185 @@ pub fn apply_place_names(text: &str) -> String {
     out
 }
 
-/// Number words a spoken version or decimal is made of ("пять точка два").
-const NUMBER_WORDS: &[(&str, &str)] = &[
-    ("ноль", "0"),
-    ("нуль", "0"),
-    ("один", "1"),
-    ("одна", "1"),
-    ("два", "2"),
-    ("две", "2"),
-    ("три", "3"),
-    ("четыре", "4"),
-    ("пять", "5"),
-    ("шесть", "6"),
-    ("семь", "7"),
-    ("восемь", "8"),
-    ("девять", "9"),
-    ("десять", "10"),
-    ("zero", "0"),
-    ("one", "1"),
-    ("two", "2"),
-    ("three", "3"),
-    ("four", "4"),
-    ("five", "5"),
-    ("six", "6"),
-    ("seven", "7"),
-    ("eight", "8"),
-    ("nine", "9"),
-    ("ten", "10"),
+const RUSSIAN_SMALL: &[&str] = &[
+    "ноль|нуль",
+    "один|одна",
+    "два|две",
+    "три",
+    "четыре",
+    "пять",
+    "шесть",
+    "семь",
+    "восемь",
+    "девять",
+    "десять",
+    "одиннадцать",
+    "двенадцать",
+    "тринадцать",
+    "четырнадцать",
+    "пятнадцать",
+    "шестнадцать",
+    "семнадцать",
+    "восемнадцать",
+    "девятнадцать",
+];
+const ENGLISH_SMALL: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const RUSSIAN_TENS: &[&str] = &[
+    "двадцать",
+    "тридцать",
+    "сорок",
+    "пятьдесят",
+    "шестьдесят",
+    "семьдесят",
+    "восемьдесят",
+    "девяносто",
+];
+const ENGLISH_TENS: &[&str] = &[
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
 ];
 
-static SPOKEN_DOT: Lazy<Regex> = Lazy::new(|| {
-    let words: Vec<&str> = NUMBER_WORDS.iter().map(|(w, _)| *w).collect();
-    let num = format!(r"(\d+|{})", words.join("|"));
-    Regex::new(&format!(r"(?i)\b{num}\s+(?:точка|point|dot)\s+{num}\b"))
-        .expect("valid spoken dot pattern")
-});
-
-fn number_value(token: &str) -> String {
-    let lower = token.to_lowercase();
-    NUMBER_WORDS
-        .iter()
-        .find(|(w, _)| *w == lower)
-        .map_or(token.to_string(), |(_, d)| d.to_string())
+fn number_pattern(small: &[&str], tens: &[&str], separator: &str) -> String {
+    format!(
+        "(?:{})(?:{separator}(?:{}))?|{}",
+        tens.join("|"),
+        small[1..10].join("|"),
+        small.join("|")
+    )
 }
 
-/// "Fable 5 точка 2" / "пять точка два" / "version 2 point 1" -> "5.2", "2.1".
-/// Runs until nothing changes so "1 точка 2 точка 3" becomes "1.2.3".
+const RUSSIAN_HUNDREDS: &[&str] = &[
+    "сто",
+    "двести",
+    "триста",
+    "четыреста",
+    "пятьсот",
+    "шестьсот",
+    "семьсот",
+    "восемьсот",
+    "девятьсот",
+];
+
+static NUMBER_WORD_PATTERN: Lazy<String> = Lazy::new(|| {
+    let ru = number_pattern(RUSSIAN_SMALL, RUSSIAN_TENS, r"[ \t]+");
+    let en = number_pattern(ENGLISH_SMALL, ENGLISH_TENS, r"(?:[ \t]+|-)");
+    let russian_hundreds = RUSSIAN_HUNDREDS.join("|");
+    let english_units = ENGLISH_SMALL[1..10].join("|");
+    format!(
+        r"(?:(?:{russian_hundreds})(?:[ \t]+(?:{ru}))?|(?:{english_units})[ \t]+hundred(?:[ \t]+(?:and[ \t]+)?(?:{en}))?|{ru}|{en})"
+    )
+});
+static SPOKEN_DOT: Lazy<Regex> = Lazy::new(|| {
+    let num = format!(r"(\d+|{})", *NUMBER_WORD_PATTERN);
+    Regex::new(&format!(
+        r"(?i)\b{num}[ \t]+(?:точка|point|dot)[ \t]+{num}\b"
+    ))
+    .expect("valid spoken dot")
+});
+static SPOKEN_INTEGER: Lazy<Regex> = Lazy::new(|| {
+    let number = &*NUMBER_WORD_PATTERN;
+    let scale = r"(?:тысяч\w*|миллион\w*|миллиард\w*|триллион\w*|thousand\w*|million\w*|billion\w*|trillion\w*)";
+    // Keep larger phrases together, so «две тысячи пять» never becomes «2 тысячи 5».
+    Regex::new(&format!(
+        r"(?i)\b(?:(?:{number}[ \t]+)?{scale}\b(?:[ \t]+(?:{number}|{scale}|and)\b)*|({number})\b)"
+    ))
+    .expect("valid spoken integer")
+});
+
+fn word_value(word: &str) -> Option<u16> {
+    for words in [RUSSIAN_SMALL, ENGLISH_SMALL] {
+        if let Some(index) = words
+            .iter()
+            .position(|variants| variants.split('|').any(|w| w == word))
+        {
+            return Some(index as u16);
+        }
+    }
+    for tens in [RUSSIAN_TENS, ENGLISH_TENS] {
+        if let Some(index) = tens.iter().position(|w| *w == word) {
+            return Some((index as u16 + 2) * 10);
+        }
+    }
+    RUSSIAN_HUNDREDS
+        .iter()
+        .position(|w| *w == word)
+        .map(|index| (index as u16 + 1) * 100)
+}
+
+fn number_value(token: &str) -> String {
+    if token.starts_with(|c: char| c.is_numeric()) {
+        return token.to_string();
+    }
+    let lower = token.to_lowercase();
+    let mut value = 0;
+    for word in lower.split(|c: char| c.is_ascii_whitespace() || c == '-') {
+        match word {
+            "" | "and" => {}
+            "hundred" => value *= 100,
+            _ => match word_value(word) {
+                Some(part) => value += part,
+                None => return token.to_string(),
+            },
+        }
+    }
+    value.to_string()
+}
+
+/// Converts spoken version separators and cardinal numbers up to 999.
 pub fn apply_spoken_numbers(text: &str) -> String {
     let mut out = text.to_string();
-    loop {
-        let next = SPOKEN_DOT
+    // The following decimal can start at the final component of the preceding one.
+    while SPOKEN_DOT.is_match(&out) {
+        out = SPOKEN_DOT
             .replace_all(&out, |caps: &regex::Captures| {
                 format!("{}.{}", number_value(&caps[1]), number_value(&caps[2]))
             })
             .into_owned();
-        if next == out {
-            return out;
-        }
-        out = next;
     }
+    SPOKEN_INTEGER
+        .replace_all(&out, |caps: &regex::Captures| {
+            let Some(matched) = caps.get(1) else {
+                return caps[0].to_string();
+            };
+            let number = number_value(matched.as_str());
+            // These words also act as indefinite pronouns in ordinary prose.
+            if number == "1"
+                && matched.as_str() != out.trim().trim_end_matches(['.', '!', '?'])
+                && !out[..matched.start()]
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|word| {
+                        matches!(
+                            word.to_lowercase().as_str(),
+                            "номер" | "версия" | "код" | "number" | "version" | "code"
+                        )
+                    })
+            {
+                return matched.as_str().to_string();
+            }
+            number
+        })
+        .into_owned()
 }
 
 /// The user's own whole-word replacements, case-insensitive, applied in order.
@@ -653,7 +811,7 @@ mod tests {
         assert_eq!(apply_spoken_numbers("version two point one"), "version 2.1");
         assert_eq!(
             apply_spoken_numbers("Точка сбора в пять"),
-            "Точка сбора в пять"
+            "Точка сбора в 5"
         );
         assert_eq!(apply_latin_terms("пришли на мейл"), "пришли на email");
         assert_eq!(apply_latin_terms("в Эпл Мэйл"), "в Apple Mail");
@@ -687,6 +845,62 @@ mod tests {
         assert_eq!(apply_latin_terms("напиши в телеграме"), "напиши в Telegram");
         assert_eq!(apply_latin_terms("пришли на имейл"), "пришли на email");
         assert_eq!(apply_latin_terms("таблица в экселе"), "таблица в Excel");
+    }
+
+    #[test]
+    fn formats_number_words_in_russian_and_english() {
+        for (spoken, expected) in [
+            ("шесть точка один, семь точка три", "6.1, 7.3"),
+            ("six point one, seven dot three", "6.1, 7.3"),
+            (
+                "Двадцать три заявки, сорок пять писем",
+                "23 заявки, 45 писем",
+            ),
+            ("one hundred and twenty-three", "123"),
+            ("сто двадцать три", "123"),
+            (
+                "Номер один. One of us saw 6.1.",
+                "Номер 1. One of us saw 6.1.",
+            ),
+            ("две тысячи пять", "две тысячи пять"),
+            ("one million two hundred", "one million two hundred"),
+        ] {
+            assert_eq!(apply_spoken_numbers(spoken), expected, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn restores_english_model_names_in_dictation() {
+        for (spoken, expected) in [
+            (
+                "шесть точка один, семь точка три Астра кодекс Луна модели.",
+                "6.1, 7.3 Astra Codex Luna модели.",
+            ),
+            ("Луне это модель Опен Ай.", "Luna это модель OpenAI."),
+            (
+                "Проверь модель Astro версию 6.1. OpenAI Codex and Luna, version 7.3, 23 requests.",
+                "Проверь модель Astra версию 6.1. OpenAI Codex and Luna, version 7.3, 23 requests.",
+            ),
+            ("Сайт на Astro.", "Сайт на Astro."),
+            (
+                "модель Луна, GPT-6 Астра и ChatGPT Кодекс",
+                "модель Luna, GPT-6 Astra и ChatGPT Codex",
+            ),
+            (
+                "Проверь диктовку программы речка.",
+                "Проверь диктовку программы «Речка».",
+            ),
+            (
+                "Гражданский кодекс. На небе луна, под окном астра.",
+                "Гражданский кодекс. На небе луна, под окном астра.",
+            ),
+        ] {
+            assert_eq!(
+                apply_spoken_numbers(&apply_latin_terms(spoken)),
+                expected,
+                "{spoken}"
+            );
+        }
     }
 
     #[test]
