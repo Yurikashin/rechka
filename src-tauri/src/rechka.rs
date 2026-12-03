@@ -32,6 +32,43 @@ pub fn match_snippet<'a>(text: &str, snippets: &'a [Snippet]) -> Option<&'a Snip
         .find(|s| !s.text.is_empty() && normalize_phrase(&s.trigger) == spoken)
 }
 
+static DEVELOPER_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
+    [
+        (
+            r"(?i)\b(ком)(ит)(а|у|е|ом|ы|ов|ам|ами|ах)?\b",
+            "${1}м${2}${3}",
+        ),
+        (r"(?i)\b(к)амид([ \t,]+пуш)\b", "${1}оммит${2}"),
+        (
+            r"(?i)\b(д)[еи]пл[ео](й|я|ю|е|ем|и|ев|ям|ями|ях)\b",
+            "${1}епло${2}",
+        ),
+        // Parakeet can drop «и» and «в» and insert commas before the branch name.
+        (
+            r"(?i)\b(коммит)[ \t]*[-–—][ \t]*(пуш),[ \t]+ветку,[ \t]+([\p{L}\d][\p{L}\d_./-]*)\b",
+            "${1} и ${2} в ветку ${3}",
+        ),
+    ]
+    .into_iter()
+    .map(|(pattern, replacement)| {
+        (
+            Regex::new(pattern).expect("valid spelling pattern"),
+            replacement,
+        )
+    })
+    .collect()
+});
+
+pub fn apply_developer_spellings(text: &str) -> String {
+    let mut out = text.to_string();
+    for (pattern, replacement) in DEVELOPER_SPELLINGS.iter() {
+        if pattern.is_match(&out) {
+            out = pattern.replace_all(&out, *replacement).into_owned();
+        }
+    }
+    out
+}
+
 /// Russian case endings a brand name picks up in speech ("в Гугле", "Гугла").
 const NOUN_ENDINGS: &str = "(?:а|у|ом|е|ы|ов|ам|ами|ах|ой|ю|я|ем)?";
 
@@ -48,6 +85,8 @@ const LATIN_TERMS: &[(&str, &str)] = &[
     (r"(?:и|е)[-\s]?ме[йи]л+", "email"),
     (r"(?:эпп?|апп?|app)\s?стор+", "App Store"),
     (r"(?:гит|гет)\s?(?:хаб|хап)+", "GitHub"),
+    (r"(?:гит|git)[ \t]+(?:коммит|commit)", "git commit"),
+    (r"(?:гит|git)[ \t]+(?:пуш|push)", "git push"),
     (r"гит\s?лаб+", "GitLab"),
     (r"сафари", "Safari"),
     (r"(?:эпп?л|эпол|apple)\s?м[еэ]йл+", "Apple Mail"),
@@ -151,6 +190,11 @@ static AI_NAME_CONTEXT: Lazy<Regex> = Lazy::new(|| {
 static AI_NAME_WORD: Lazy<Regex> =
     Lazy::new(|| Regex::new(&format!(r"(?i)\b(?:{AI_NAME}|astro)\b")).expect("valid AI name"));
 
+static GITHUB_CODEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:GitHub|тхаб)([ \t]+(?:и|and)[ \t]+)(?:код[еэ]кс|codex)\b")
+        .expect("valid GitHub and Codex phrase")
+});
+
 static RECHKA_NAME: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(программ[аыеу]|приложени[еяю])[ \t]+речка\b").expect("valid Rechka name")
 });
@@ -163,7 +207,8 @@ pub fn apply_latin_terms(text: &str) -> String {
             out = regex.replace_all(&out, *latin).into_owned();
         }
     }
-    let names_fixed = AI_NAME_CONTEXT.replace_all(&out, |context: &regex::Captures| {
+    let paired_names = GITHUB_CODEX.replace_all(&out, "GitHub${1}Codex");
+    let names_fixed = AI_NAME_CONTEXT.replace_all(&paired_names, |context: &regex::Captures| {
         AI_NAME_WORD
             .replace_all(&context[0], |name: &regex::Captures| {
                 let lower = name[0].to_lowercase();
@@ -866,6 +911,27 @@ mod tests {
             ("one million two hundred", "one million two hundred"),
         ] {
             assert_eq!(apply_spoken_numbers(spoken), expected, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn normalizes_git_vocabulary_in_recorded_dictation() {
+        for (spoken, expected) in [
+            (
+                "Сделай комит-пуш, ветку, диктовка, диплей пока не запускай. Версия 6.1. Проверь тхаб и кодекс.",
+                "Сделай коммит и пуш в ветку диктовка, деплой пока не запускай. Версия 6.1. Проверь GitHub и Codex.",
+            ),
+            ("Камид пуш. Пуш, комит, пуш.", "Коммит пуш. Пуш, коммит, пуш."),
+            ("Без комита и диплоя", "Без коммита и деплоя"),
+            ("Гит комит, затем гит пуш", "git commit, затем git push"),
+            ("Гетхаб и кодекс", "GitHub и Codex"),
+            (
+                "Гражданский кодекс. Камид обновил дисплей. GitHub и гражданский кодекс.",
+                "Гражданский кодекс. Камид обновил дисплей. GitHub и гражданский кодекс.",
+            ),
+        ] {
+            let corrected = apply_latin_terms(&apply_developer_spellings(spoken));
+            assert_eq!(corrected, expected, "{spoken}");
         }
     }
 

@@ -465,8 +465,9 @@ pub(crate) async fn process_transcription_output(
         }
     }
 
-    // Rechka: brand names in Latin and the user's replacements, before any
+    // Rechka: spellings, brand names in Latin and the user's replacements, before any
     // LLM pass so the model sees the intended spelling.
+    final_text = crate::rechka::apply_developer_spellings(&final_text);
     if settings.latin_terms_enabled {
         final_text = crate::rechka::apply_latin_terms(&final_text);
     }
