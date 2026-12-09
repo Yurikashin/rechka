@@ -413,6 +413,37 @@ static SPOKEN_INTEGER: Lazy<Regex> = Lazy::new(|| {
     .expect("valid spoken integer")
 });
 
+static NUMBER_BEFORE_LIST_SEPARATOR: Lazy<Regex> = Lazy::new(|| {
+    let number = &*NUMBER_WORD_PATTERN;
+    Regex::new(&format!(r"(?i)\b(?:\d+|{number})[ \t]*[,;][ \t]*$"))
+        .expect("valid preceding number in a list")
+});
+static NUMBER_AFTER_LIST_SEPARATOR: Lazy<Regex> = Lazy::new(|| {
+    let number = &*NUMBER_WORD_PATTERN;
+    Regex::new(&format!(
+        r"(?i)^[ \t]*[,;][ \t]*(?:\d+|{number})[ \t]*(?:[,;.!?\r\n)\]]|$)"
+    ))
+    .expect("valid following number in a list")
+});
+static COUNT_OCCURRENCES: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)^[ \t]+раз\b").expect("valid occurrence count"));
+
+fn one_has_numeric_context(word: &str, before: &str, after: &str) -> bool {
+    let next = after.trim_start_matches([' ', '\t']);
+    let ends_list_item =
+        next.is_empty() || next.starts_with([',', ';', '.', '!', '?', '\r', '\n', ')', ']']);
+
+    NUMBER_AFTER_LIST_SEPARATOR.is_match(after)
+        || (ends_list_item && NUMBER_BEFORE_LIST_SEPARATOR.is_match(before))
+        || (word.to_lowercase() == "один" && COUNT_OCCURRENCES.is_match(after))
+        || before.split_whitespace().next_back().is_some_and(|word| {
+            matches!(
+                word.to_lowercase().as_str(),
+                "номер" | "версия" | "код" | "number" | "version" | "code"
+            )
+        })
+}
+
 fn word_value(word: &str) -> Option<u16> {
     for words in [RUSSIAN_SMALL, ENGLISH_SMALL] {
         if let Some(index) = words
@@ -472,15 +503,11 @@ pub fn apply_spoken_numbers(text: &str) -> String {
             // These words also act as indefinite pronouns in ordinary prose.
             if number == "1"
                 && matched.as_str() != out.trim().trim_end_matches(['.', '!', '?'])
-                && !out[..matched.start()]
-                    .split_whitespace()
-                    .next_back()
-                    .is_some_and(|word| {
-                        matches!(
-                            word.to_lowercase().as_str(),
-                            "номер" | "версия" | "код" | "number" | "version" | "code"
-                        )
-                    })
+                && !one_has_numeric_context(
+                    matched.as_str(),
+                    &out[..matched.start()],
+                    &out[matched.end()..],
+                )
             {
                 return matched.as_str().to_string();
             }
@@ -919,6 +946,23 @@ mod tests {
             ),
             ("две тысячи пять", "две тысячи пять"),
             ("one million two hundred", "one million two hundred"),
+        ] {
+            assert_eq!(apply_spoken_numbers(spoken), expected, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn formats_one_in_a_numeric_list_or_occurrence_count() {
+        for (spoken, expected) in [
+            ("Один, два, три, четыре, пять, семь.", "1, 2, 3, 4, 5, 7."),
+            ("Один, 2, 3.", "1, 2, 3."),
+            ("Two, one, three.", "2, 1, 3."),
+            ("Два, один.", "2, 1."),
+            ("Один раз сто рублей.", "1 раз 100 рублей."),
+            ("Мы были там один раз.", "Мы были там 1 раз."),
+            ("Один из нас ушёл.", "Один из нас ушёл."),
+            ("Их пять, один из них ушёл.", "Их 5, один из них ушёл."),
+            ("One of us left.", "One of us left."),
         ] {
             assert_eq!(apply_spoken_numbers(spoken), expected, "{spoken}");
         }
