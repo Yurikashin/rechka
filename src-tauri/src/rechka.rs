@@ -32,8 +32,9 @@ pub fn match_snippet<'a>(text: &str, snippets: &'a [Snippet]) -> Option<&'a Snip
         .find(|s| !s.text.is_empty() && normalize_phrase(&s.trigger) == spoken)
 }
 
-static DEVELOPER_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
+static LOCAL_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
     [
+        (r"(?i)\bии\b", "ИИ"),
         (
             r"(?i)\b(ком)(ит)(а|у|е|ом|ы|ов|ам|ами|ах)?\b",
             "${1}м${2}${3}",
@@ -59,9 +60,9 @@ static DEVELOPER_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
     .collect()
 });
 
-pub fn apply_developer_spellings(text: &str) -> String {
+pub fn apply_local_spellings(text: &str) -> String {
     let mut out = text.to_string();
-    for (pattern, replacement) in DEVELOPER_SPELLINGS.iter() {
+    for (pattern, replacement) in LOCAL_SPELLINGS.iter() {
         if pattern.is_match(&out) {
             out = pattern.replace_all(&out, *replacement).into_owned();
         }
@@ -77,6 +78,13 @@ const NOUN_ENDINGS: &str = "(?:а|у|ом|е|ы|ов|ам|ами|ах|ой|ю|я
 /// declines (takes [`NOUN_ENDINGS`]). Order matters: longer names first.
 /// Ambiguous everyday words (кодекс, курсор, питон, хром, мак) are left out.
 const LATIN_TERMS: &[(&str, &str)] = &[
+    (r"апи|эй[ \t-]*пи[ \t-]*ай", "API"),
+    (r"эм[ \t-]*си[ \t-]*пи", "MCP"),
+    (r"джи[ \t-]*эл[ \t-]*эм", "GLM"),
+    (
+        r"(?:z|з|зи|зед|зэт|зет)[ \t]+(?:точка|dot)[ \t]+(?:эй[ \t]+ай|ai|аи|эй|ай)",
+        "z.ai",
+    ),
     (r"(?:гугл|google)\s?хром+", "Google Chrome"),
     (r"(?:гугл|google)\s?док(?:с|и|ах|ов)", "Google Docs"),
     (r"(?:гугл|google)\s?мит+", "Google Meet"),
@@ -196,7 +204,8 @@ static GITHUB_CODEX: Lazy<Regex> = Lazy::new(|| {
 });
 
 static RECHKA_NAME: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\b(программ[аыеу]|приложени[еяю])[ \t]+речка\b").expect("valid Rechka name")
+    Regex::new(r"(?i)\b(программ[аыеу]|приложени[еяю]|(?:не[ \t]+)?(?:распознала|расшифровала|поняла))[ \t]+речка\b")
+        .expect("valid Rechka name")
 });
 
 /// Writes known brand and product names in Latin script: "в Гугле" -> "в Google".
@@ -930,8 +939,34 @@ mod tests {
                 "Гражданский кодекс. Камид обновил дисплей. GitHub и гражданский кодекс.",
             ),
         ] {
-            let corrected = apply_latin_terms(&apply_developer_spellings(spoken));
+            let corrected = apply_latin_terms(&apply_local_spellings(spoken));
             assert_eq!(corrected, expected, "{spoken}");
+        }
+    }
+
+    #[test]
+    fn normalizes_ai_terms_without_modifying_a_url() {
+        for (spoken, expected) in [
+            (
+                "Например, API z.ai. Термины Ии.",
+                "Например, API z.ai. Термины ИИ.",
+            ),
+            (
+                "Например, Апи з точка Эй. Термины ии.",
+                "Например, API z.ai. Термины ИИ.",
+            ),
+            (
+                "Эй-пи-ай зед точка эй ай, эм си пи, джи эл эм.",
+                "API z.ai, MCP, GLM.",
+            ),
+            (
+                "https://api.z.ai/api и api_key",
+                "https://api.z.ai/api и api_key",
+            ),
+            ("Что не поняла речка?", "Что не поняла «Речка»?"),
+            ("За домом течёт речка.", "За домом течёт речка."),
+        ] {
+            assert_eq!(apply_latin_terms(&apply_local_spellings(spoken)), expected);
         }
     }
 
