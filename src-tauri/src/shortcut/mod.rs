@@ -944,6 +944,19 @@ pub fn update_replacements(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_learn_corrections_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.learn_corrections = enabled;
+    settings::write_settings(&app, settings);
+    if !enabled {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        crate::actions::stop_learning();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_latin_terms_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.latin_terms_enabled = enabled;

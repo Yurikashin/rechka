@@ -148,6 +148,8 @@ const settingUpdaters: {
   custom_words: (value) => commands.updateCustomWords(value as string[]),
   snippets: (value) => commands.updateSnippets(value as Snippet[]),
   replacements: (value) => commands.updateReplacements(value as Replacement[]),
+  learn_corrections: (value) =>
+    commands.changeLearnCorrectionsSetting(value as boolean),
   latin_terms_enabled: (value) =>
     commands.changeLatinTermsEnabledSetting(value as boolean),
   voice_send_enabled: (value) =>

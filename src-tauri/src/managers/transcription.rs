@@ -39,6 +39,7 @@ mod chunked;
 mod job;
 mod live;
 pub mod policy;
+mod second_pass;
 
 pub use job::ChunkControl;
 
@@ -1176,7 +1177,7 @@ impl TranscriptionManager {
                 .map_err(engine_error)?,
                 BatchDecode::Whole => {
                     let transcript = self
-                        .run_batch(mark, audio, &setup.run_options, &active_model)
+                        .run_batch(mark, audio, &setup, &active_model)
                         .map_err(engine_error)?;
                     (vec![transcript], setup)
                 }
@@ -1196,17 +1197,30 @@ impl TranscriptionManager {
         &self,
         mark: CancelMark,
         pcm: Vec<f32>,
-        run_options: &RunOptions,
+        setup: &RunSetup,
         active_model: &str,
     ) -> Result<Transcript, EngineError> {
         self.touch_activity();
-        self.engine
-            .transcribe_since(mark, pcm, run_options.clone())
-            .inspect_err(|e| {
-                if !matches!(e, EngineError::Cancelled) {
-                    self.forget_model_if_engine_dropped(active_model, &e.to_string());
-                }
-            })
+        // The engine worker owns its input. Bound the retained copy to one
+        // short chunk, and never retry a retry.
+        let retained = (setup.check_terms
+            && active_model.contains("parakeet-ultra")
+            && pcm.len() <= 16_000 * 60)
+            .then(|| pcm.clone());
+        let decode = |samples| {
+            self.engine
+                .transcribe_since(mark, samples, setup.run_options.clone())
+                .inspect_err(|e| {
+                    if !matches!(e, EngineError::Cancelled) {
+                        self.forget_model_if_engine_dropped(active_model, &e.to_string());
+                    }
+                })
+        };
+        let mut result = decode(pcm)?;
+        if let Some(samples) = retained {
+            second_pass::check(&mut result, &samples, decode)?;
+        }
+        Ok(result)
     }
 }
 
@@ -1258,6 +1272,7 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
 /// How every run of one transcription (each chunk, or a whole clip) is
 /// configured on the loaded model, and what post-processing needs to know.
 struct RunSetup {
+    check_terms: bool,
     run_options: RunOptions,
     /// The language every run uses, and how it was chosen.
     language: LanguageDecision,
@@ -1367,6 +1382,11 @@ fn run_setup(info: &LoadedInfo, settings: &AppSettings, language: LanguageDecisi
     );
 
     RunSetup {
+        check_terms: settings.latin_terms_enabled
+            && settings.selected_language == "auto"
+            && run_options.task == Task::Transcribe
+            && run_options.language.is_none()
+            && !output_was_translated,
         run_options,
         language,
         languages,

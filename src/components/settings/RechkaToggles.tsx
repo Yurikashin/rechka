@@ -67,3 +67,22 @@ export const LatinTermsToggle: React.FC<ToggleProps> = React.memo(
     );
   },
 );
+
+export const LearnCorrectionsToggle: React.FC<ToggleProps> = React.memo(
+  ({ descriptionMode = "tooltip", grouped = false }) => {
+    const { t } = useTranslation();
+    const { getSetting, updateSetting, isUpdating } = useSettings();
+    const enabled = getSetting("learn_corrections") ?? false;
+    return (
+      <ToggleSwitch
+        checked={enabled}
+        onChange={(value) => updateSetting("learn_corrections", value)}
+        isUpdating={isUpdating("learn_corrections")}
+        label={t("settings.rechka.learnCorrections.label")}
+        description={t("settings.rechka.learnCorrections.description")}
+        descriptionMode={descriptionMode}
+        grouped={grouped}
+      />
+    );
+  },
+);

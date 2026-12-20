@@ -494,6 +494,8 @@ pub struct AppSettings {
     /// Rechka: write known brand names (Safari, GitHub, Google…) in Latin.
     #[serde(default = "default_true")]
     pub latin_terms_enabled: bool,
+    #[serde(default)]
+    pub learn_corrections: bool,
     /// Rechka: the user's whole-word replacements.
     #[serde(default)]
     pub replacements: Vec<Replacement>,
@@ -1137,6 +1139,7 @@ pub fn get_default_settings() -> AppSettings {
         custom_words: default_custom_words(),
         snippets: Vec::new(),
         latin_terms_enabled: true,
+        learn_corrections: false,
         replacements: Vec::new(),
         voice_send_enabled: true,
         app_styles_enabled: true,
@@ -1224,12 +1227,9 @@ impl AppSettings {
 }
 
 /// Startup entry point. Same load-or-create/salvage/migrate behavior as
-/// `get_settings`; kept as a named alias for call-site clarity, plus a
-/// one-time debug dump of the loaded settings.
+/// `get_settings`. Never log personal dictionaries or snippets.
 pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
-    let settings = get_settings(app);
-    debug!("Loaded settings: {:?}", settings);
-    settings
+    get_settings(app)
 }
 
 pub fn get_settings(app: &AppHandle) -> AppSettings {

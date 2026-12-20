@@ -387,6 +387,7 @@ fn build_apple_intelligence_bridge() {
     const STUB_SWIFT_FILE: &str = "swift/apple_intelligence_stub.swift";
     const BRIDGE_HEADER: &str = "swift/apple_intelligence_bridge.h";
 
+    println!("cargo:rerun-if-changed=swift/corrections.swift");
     println!("cargo:rerun-if-changed={REAL_SWIFT_FILE}");
     println!("cargo:rerun-if-changed={STUB_SWIFT_FILE}");
     println!("cargo:rerun-if-changed={BRIDGE_HEADER}");
@@ -501,8 +502,10 @@ fn build_apple_intelligence_bridge() {
             "-O",
             "-import-objc-header",
             BRIDGE_HEADER,
+            "-whole-module-optimization",
             "-c",
             source_file,
+            "swift/corrections.swift",
             "-o",
             object_path
                 .to_str()

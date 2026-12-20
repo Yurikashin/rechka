@@ -4,11 +4,13 @@ import { ShowOverlay } from "../ShowOverlay";
 import { ModelUnloadTimeoutSetting } from "../ModelUnloadTimeout";
 import { CustomWords } from "../CustomWords";
 import { Snippets } from "../Snippets";
+import { useOsType } from "../../../hooks/useOsType";
 import { Replacements } from "../Replacements";
 import {
   VoiceSendToggle,
   AppStylesToggle,
   LatinTermsToggle,
+  LearnCorrectionsToggle,
 } from "../RechkaToggles";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { StartHidden } from "../StartHidden";
@@ -36,6 +38,7 @@ import { VadBackendSelector } from "../VadBackendSelector";
 
 export const AdvancedSettings: React.FC = () => {
   const { t } = useTranslation();
+  const osType = useOsType();
   const { getSetting } = useSettings();
   const experimentalEnabled = getSetting("experimental_enabled") || false;
 
@@ -67,6 +70,9 @@ export const AdvancedSettings: React.FC = () => {
 
       <SettingsGroup title={t("settings.rechka.group")}>
         <LatinTermsToggle descriptionMode="tooltip" grouped={true} />
+        {osType === "macos" && (
+          <LearnCorrectionsToggle descriptionMode="tooltip" grouped />
+        )}
         <Replacements descriptionMode="tooltip" grouped />
         <AppStylesToggle descriptionMode="tooltip" grouped={true} />
         <VoiceSendToggle descriptionMode="tooltip" grouped={true} />

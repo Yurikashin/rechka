@@ -420,7 +420,14 @@ async fn post_process_transcription(
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod learning;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use learning::stop_learning;
+
 pub(crate) struct ProcessedTranscription {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    learn: bool,
     pub final_text: String,
     pub post_processed_text: Option<String>,
     pub post_process_prompt: Option<String>,
@@ -456,6 +463,8 @@ pub(crate) async fn process_transcription_output(
         if let Some(snippet) = crate::rechka::match_snippet(&final_text, &settings.snippets) {
             debug!("Snippet matched; skipping post-processing");
             return ProcessedTranscription {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                learn: false,
                 final_text: snippet.text.clone(),
                 post_processed_text: None,
                 post_process_prompt: None,
@@ -467,13 +476,7 @@ pub(crate) async fn process_transcription_output(
 
     // Rechka: spellings, brand names in Latin and the user's replacements, before any
     // LLM pass so the model sees the intended spelling.
-    final_text = crate::rechka::apply_local_spellings(&final_text);
-    if settings.latin_terms_enabled {
-        final_text = crate::rechka::apply_latin_terms(&final_text);
-    }
-    final_text = crate::rechka::apply_spoken_numbers(&final_text);
-    final_text = crate::rechka::apply_place_names(&final_text);
-    final_text = crate::rechka::apply_replacements(&final_text, &settings.replacements);
+    final_text = crate::rechka::format_local(&final_text, &settings);
 
     let style = if settings.app_styles_enabled {
         ctx.style
@@ -522,6 +525,14 @@ pub(crate) async fn process_transcription_output(
         (final_text != transcription && !final_text.trim().is_empty()).then(|| final_text.clone());
 
     ProcessedTranscription {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        learn: settings.learn_corrections
+            && !send_now
+            && !settings.auto_submit
+            && matches!(
+                settings.paste_method,
+                crate::settings::PasteMethod::CtrlV | crate::settings::PasteMethod::Direct
+            ),
         final_text,
         post_processed_text,
         post_process_prompt,
@@ -539,15 +550,9 @@ impl ShortcutAction for TranscribeAction {
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
 
-        // Load ASR model and VAD model in parallel
+        // The detector is preloaded at startup and retried on demand.
         let kickoff_started = Instant::now();
         let load_started = tm.initiate_model_load(true);
-        let rm_clone = Arc::clone(&rm);
-        std::thread::spawn(move || {
-            if let Err(e) = rm_clone.preload_vad() {
-                debug!("VAD pre-load failed: {}", e);
-            }
-        });
         let kickoff_elapsed = kickoff_started.elapsed();
 
         // Don't open the mic if nothing can transcribe the recording. A load
@@ -568,14 +573,8 @@ impl ShortcutAction for TranscribeAction {
 
         let binding_id = binding_id.to_string();
         RECORDING_SESSION.fetch_add(1, Ordering::SeqCst);
-        let tray_started = Instant::now();
-        set_tray_state(app, TrayIconState::Recording);
-        let tray_elapsed = tray_started.elapsed();
-
-        // Get the microphone mode to determine audio feedback timing
         let plan_started = Instant::now();
         let settings = get_settings(app);
-        let is_always_on = settings.always_on_microphone;
 
         let selected_model_info = app
             .state::<Arc<ModelManager>>()
@@ -607,34 +606,27 @@ impl ShortcutAction for TranscribeAction {
         }
         let plan_elapsed = plan_started.elapsed();
 
-        // Sizing the overlay follows the same advertised capability. A model that
-        // doesn't stream (or whose capability is not known yet) gets the compact
-        // pill instead of an oversized transparent live window.
-        let overlay_started = Instant::now();
-        match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
-            OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
-            OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
-        }
-        // Everything above runs before capture can begin, so each span here is
-        // added keypress->capture latency.
-        debug!(
-            "start-path pre-recording steps: model_kickoff={:?} tray={:?} settings+stream_plan={:?} overlay={:?}",
-            kickoff_elapsed,
-            tray_elapsed,
-            plan_elapsed,
-            overlay_started.elapsed()
-        );
-        debug!("Microphone mode - always_on: {}", is_always_on);
-
+        // Arm capture before tray/window work. The recording worker is
+        // already listening for chunks, including the first one.
         let mut recording_error: Option<anyhow::Error> = None;
         let recording_start_time = Instant::now();
         match rm.try_start_recording(&binding_id, vad_policy) {
             Ok(readiness) => {
                 debug!(
-                    "Recording request accepted in {:?}; waiting for first microphone samples",
+                    "Recording request accepted in {:?} (kickoff={:?}, plan={:?}, open={:?})",
+                    start_time.elapsed(),
+                    kickoff_elapsed,
+                    plan_elapsed,
                     recording_start_time.elapsed()
                 );
+                set_tray_state(app, TrayIconState::Recording);
+                match settings.overlay_style {
+                    OverlayStyle::Live if model_supports_streaming => {
+                        utils::show_streaming_overlay(app)
+                    }
+                    OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
+                    OverlayStyle::None => {}
+                }
                 let generation = readiness.generation();
                 let app_clone = app.clone();
                 let rm_clone = Arc::clone(&rm);
@@ -664,7 +656,7 @@ impl ShortcutAction for TranscribeAction {
                         return;
                     }
 
-                    debug!("Microphone is receiving samples; recording is ready");
+                    debug!("Recording ready cue after {:?}", start_time.elapsed());
                     utils::emit_recording_ready(&app_clone);
 
                     // The start chime is a readiness cue, so it must follow the
@@ -955,9 +947,24 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+                                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                                        let learn_text = (processed.learn
+                                            && final_text.len() <= 4096)
+                                            .then(|| final_text.clone());
                                         let (outcome, notice) =
                                             match utils::paste(final_text, ah_clone.clone()) {
                                                 Ok(()) => {
+                                                    #[cfg(all(
+                                                        target_os = "macos",
+                                                        target_arch = "aarch64"
+                                                    ))]
+                                                    if let Some(text) = learn_text {
+                                                        learning::observe(
+                                                            ah_clone.clone(),
+                                                            text,
+                                                            session,
+                                                        );
+                                                    }
                                                     if processed_send_now
                                                         && !get_settings(&ah_clone).auto_submit
                                                     {

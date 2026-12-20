@@ -227,6 +227,13 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // launch does not wait for it. Runs on its own thread inside the manager.
     if !settings::get_settings(app_handle).selected_model.is_empty() {
         transcription_manager.initiate_model_load(false);
+        // Preload only the detector, without opening the microphone.
+        let capture = recording_manager.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = capture.preload_vad() {
+                log::debug!("VAD warm-up failed, will retry on demand: {e}");
+            }
+        });
     }
 
     // Note: Shortcuts are NOT initialized here.
@@ -642,6 +649,7 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
                 "best_ms": best_ms,
                 "rtf": rtf,
                 "text": text,
+                "formatted_text": rechka::format_local(&text, &get_settings(app)),
             })
         );
     } else {
@@ -735,6 +743,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::update_snippets,
             shortcut::update_replacements,
             shortcut::change_latin_terms_enabled_setting,
+            shortcut::change_learn_corrections_setting,
             shortcut::change_voice_send_enabled_setting,
             shortcut::change_app_styles_enabled_setting,
             shortcut::suspend_all_bindings,

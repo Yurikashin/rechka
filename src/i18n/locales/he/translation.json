@@ -919,6 +919,10 @@
         "removeShort": "Remove",
         "duplicate": "Snippet “{{trigger}}” already exists"
       },
+      "learnCorrections": {
+        "label": "Personal dictionary",
+        "description": "For 30 seconds after dictation, Rechka checks the pasted range using Accessibility. If you correct a word, Rechka offers to remember the replacement. It saves only when you click Add."
+      },
       "latinTerms": {
         "label": "Brand names in Latin",
         "description": "Safari, GitHub, Apple, Mail, Google, Telegram, Excel, ChatGPT and other well-known names are written in English in any Russian case: «в Гугле» → «в Google». Ordinary words are left alone."

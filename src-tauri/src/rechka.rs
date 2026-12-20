@@ -32,8 +32,9 @@ pub fn match_snippet<'a>(text: &str, snippets: &'a [Snippet]) -> Option<&'a Snip
         .find(|s| !s.text.is_empty() && normalize_phrase(&s.trigger) == spoken)
 }
 
-static LOCAL_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
-    [
+static LOCAL_SPELLINGS: Lazy<Vec<(Regex, &str)>> =
+    Lazy::new(|| {
+        [
         (r"(?i)\bии\b", "ИИ"),
         (
             r"(?i)\b(ком)(ит)(а|у|е|ом|ы|ов|ам|ами|ах)?\b",
@@ -44,6 +45,8 @@ static LOCAL_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
             r"(?i)\b(д)[еи]пл[ео](й|я|ю|е|ем|и|ев|ям|ями|ях)\b",
             "${1}епло${2}",
         ),
+        (r"(?i)\b(служители[ \t,]+(?:и[ \t]+)?)пастеры\b", "${1}пасторы"),
+        (r"\bРавнюй([ \t]+результат[ \t]+с)\b", "Сравни$1"),
         // Parakeet can drop «и» and «в» and insert commas before the branch name.
         (
             r"(?i)\b(коммит)[ \t]*[-–—][ \t]*(пуш),[ \t]+ветку,[ \t]+([\p{L}\d][\p{L}\d_./-]*)\b",
@@ -58,7 +61,7 @@ static LOCAL_SPELLINGS: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
         )
     })
     .collect()
-});
+    });
 
 pub fn apply_local_spellings(text: &str) -> String {
     let mut out = text.to_string();
@@ -78,6 +81,8 @@ const NOUN_ENDINGS: &str = "(?:а|у|ом|е|ы|ов|ам|ами|ах|ой|ю|я
 /// declines (takes [`NOUN_ENDINGS`]). Order matters: longer names first.
 /// Ambiguous everyday words (кодекс, курсор, питон, хром, мак) are left out.
 const LATIN_TERMS: &[(&str, &str)] = &[
+    (r"кетхаб", "GitHub"),
+    (r"чаджи[ \t]+пити", "ChatGPT"),
     (r"апи|эй[ \t-]*пи[ \t-]*ай", "API"),
     (r"эм[ \t-]*си[ \t-]*пи|мси?пи", "MCP"),
     (r"джи[ \t-]*эл[ \t-]*эм|джилм", "GLM"),
@@ -199,6 +204,19 @@ static AI_NAME_CONTEXT: Lazy<Regex> = Lazy::new(|| {
 static AI_NAME_WORD: Lazy<Regex> =
     Lazy::new(|| Regex::new(&format!(r"(?i)\b(?:{AI_NAME}|astro)\b")).expect("valid AI name"));
 
+// Keep ambiguous words unchanged outside a narrow technical context.
+static TECH_CONTEXT: Lazy<Vec<(Regex, &str)>> = Lazy::new(|| {
+    [
+    (r"(?i)\b((?:GitHub|GitLab|git|коммит|ветк[аеуи])\b[^.!?\n]{0,60}?\b)full request\b","${1}pull request"),
+    (r"(?i)\b((?:запусти|подключи)[ \t]+(?:приложение[ \t]+)?)кодекс\b","${1}Codex"),
+    (r"(?i)\b((?:подключи|проверь|запусти)[ \t,]+(?:пожалуйста[ \t,]+)?)мсфей\b","${1}MCP"),
+    (r"(?i)\b((?:зарегистрировал(?:ся|ась)|регистрация)[ \t]+в[ \t]+)(?:сертапе|сирпай|серб эй,[ \t]+в[ \t]+серб пиай)\b([.!?, \t]+(?:проверь[ \t]+)?(?:ключ|api)\b)","${1}SerpAPI$2"),
+]
+    .into_iter()
+    .map(|(pattern, value)| (Regex::new(pattern).unwrap(),value))
+    .collect()
+});
+
 static GITHUB_CODEX: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(?:GitHub|тхаб)([ \t]+(?:и|and)[ \t]+)(?:код[еэ]кс|codex)\b")
         .expect("valid GitHub and Codex phrase")
@@ -215,6 +233,11 @@ pub fn apply_latin_terms(text: &str) -> String {
     for (regex, latin) in LATIN_TERM_PATTERNS.iter() {
         if regex.is_match(&out) {
             out = regex.replace_all(&out, *latin).into_owned();
+        }
+    }
+    for (pattern, replacement) in TECH_CONTEXT.iter() {
+        if pattern.is_match(&out) {
+            out = pattern.replace_all(&out, *replacement).into_owned();
         }
     }
     let paired_names = GITHUB_CODEX.replace_all(&out, "GitHub${1}Codex");
@@ -499,6 +522,18 @@ pub fn apply_spoken_numbers(text: &str) -> String {
             let Some(matched) = caps.get(1) else {
                 return caps[0].to_string();
             };
+            let before = &out[..matched.start()];
+            let after = &out[matched.end()..];
+            let path_char = |c: char| matches!(c, '/' | '\\' | '@' | '_' | '#' | '=');
+            let token_start = before.split_whitespace().next_back().unwrap_or("");
+            if before.ends_with(path_char)
+                || after.starts_with(path_char)
+                || (!before.ends_with(char::is_whitespace) && token_start.contains(path_char))
+                || (matched.as_str().to_lowercase() == "сорок"
+                    && token_start.to_lowercase() == "стая")
+            {
+                return matched.as_str().to_owned();
+            }
             let number = number_value(matched.as_str());
             // These words also act as indefinite pronouns in ordinary prose.
             if number == "1"
@@ -514,6 +549,17 @@ pub fn apply_spoken_numbers(text: &str) -> String {
             number
         })
         .into_owned()
+}
+
+/// Shared by live dictation, history and the offline evaluation CLI.
+pub fn format_local(text: &str, settings: &crate::settings::AppSettings) -> String {
+    let mut final_text = apply_local_spellings(text);
+    if settings.latin_terms_enabled {
+        final_text = apply_latin_terms(&final_text);
+    }
+    final_text = apply_spoken_numbers(&final_text);
+    final_text = apply_place_names(&final_text);
+    apply_replacements(&final_text, &settings.replacements)
 }
 
 /// The user's own whole-word replacements, case-insensitive, applied in order.
@@ -1056,6 +1102,38 @@ mod tests {
                 "{spoken}"
             );
         }
+    }
+
+    #[test]
+    fn mixed_terms_and_ordinary_words() {
+        for (input, wanted) in [
+            ("Проверь Кетхаб и чаджи пити.", "Проверь GitHub и ChatGPT."),
+            (
+                "Открой GitHub и проверь последний full request.",
+                "Открой GitHub и проверь последний pull request.",
+            ),
+            (
+                "Я зарегистрировался в Сертапе. Проверь ключ.",
+                "Я зарегистрировался в SerpAPI. Проверь ключ.",
+            ),
+            (
+                "Запусти кодекс, подключи Мсфей.",
+                "Запусти Codex, подключи MCP.",
+            ),
+            (
+                "Клад. Проверь гражданский кодекс. Full request.",
+                "Клад. Проверь гражданский кодекс. Full request.",
+            ),
+            ("Служители и пастеры", "Служители и пасторы"),
+            (
+                "Равнюй результат с этой фразой.",
+                "Сравни результат с этой фразой.",
+            ),
+        ] {
+            assert_eq!(apply_latin_terms(&apply_local_spellings(input)), wanted);
+        }
+        let safe = "https://example.com/two feature/one-two стая сорок";
+        assert_eq!(apply_spoken_numbers(safe), safe);
     }
 
     #[test]
